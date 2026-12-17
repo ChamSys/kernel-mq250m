@@ -14,6 +14,7 @@
 #include <linux/idr.h>
 #include <linux/of.h>
 #include <linux/pagemap.h>
+#include <linux/pci.h>
 #include <linux/export.h>
 #include <linux/leds.h>
 #include <linux/slab.h>
@@ -69,11 +70,37 @@ static const struct dev_pm_ops mmc_host_class_dev_pm_ops = {
 #define MMC_HOST_CLASS_DEV_PM_OPS NULL
 #endif
 
+#define MMC_PCI_DEVICE_ID_INTEL_APL_EMMC	0x5acc
+#define MMC_APL_EMMC_INDEX			0
+
+/* Keep the Apollo Lake eMMC at mmc0 whatever order the SD host probes in. */
+static const struct pci_device_id mmc_pci_fixed_index_ids[] = {
+	{ PCI_VDEVICE(INTEL, MMC_PCI_DEVICE_ID_INTEL_APL_EMMC),
+	  .driver_data = MMC_APL_EMMC_INDEX },
+	{ }
+};
+
+static int mmc_fixed_index(struct device *dev)
+{
+	int alias_id = of_alias_get_id(dev->of_node, "mmc");
+
+#ifdef CONFIG_PCI
+	if (alias_id < 0 && dev_is_pci(dev)) {
+		const struct pci_device_id *id =
+			pci_match_id(mmc_pci_fixed_index_ids, to_pci_dev(dev));
+
+		if (id)
+			alias_id = id->driver_data;
+	}
+#endif
+	return alias_id;
+}
+
 static void mmc_host_classdev_release(struct device *dev)
 {
 	struct mmc_host *host = cls_dev_to_mmc_host(dev);
 	wakeup_source_unregister(host->ws);
-	if (of_alias_get_id(host->parent->of_node, "mmc") < 0)
+	if (mmc_fixed_index(host->parent) < 0)
 		ida_free(&mmc_host_ida, host->index);
 	kfree(host);
 }
@@ -503,6 +530,10 @@ static int mmc_first_nonreserved_index(void)
 	int max;
 
 	max = of_alias_get_highest_id("mmc");
+#ifdef CONFIG_PCI
+	if (pci_dev_present(mmc_pci_fixed_index_ids))
+		max = max_t(int, max, MMC_APL_EMMC_INDEX);
+#endif
 	if (max < 0)
 		return 0;
 
@@ -529,7 +560,7 @@ struct mmc_host *mmc_alloc_host(int extra, struct device *dev)
 	/* scanning will be enabled when we're ready */
 	host->rescan_disable = 1;
 
-	alias_id = of_alias_get_id(dev->of_node, "mmc");
+	alias_id = mmc_fixed_index(dev);
 	if (alias_id >= 0) {
 		index = alias_id;
 	} else {
